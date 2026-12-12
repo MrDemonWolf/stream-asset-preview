@@ -2,7 +2,7 @@
 // Canvas- and DOM-dependent parts of lib/resize. jsdom has no real 2D context
 // or image decoder, so the collaborators are stubbed — what's under test is OUR
 // logic: timeouts, aborts, null-context guards and encode-failure handling.
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   DECODE_TIMEOUT_MS,
@@ -35,6 +35,12 @@ function stubImage(behaviour) {
 }
 
 describe("loadImage", () => {
+  // jsdom's own createObjectURL only accepts jsdom Blobs (not Node's global
+  // Blob), so give every decode test a stand-in; individual tests override it.
+  beforeEach(() => {
+    vi.stubGlobal("URL", { createObjectURL: () => "blob:test", revokeObjectURL: () => {} });
+  });
+
   it("resolves with the decoded image", async () => {
     stubImage((img) => queueMicrotask(() => img.onload()));
     const img = await loadImage(new Blob(["x"]));
