@@ -15,7 +15,6 @@
     "strict": false,
     "noImplicitAny": false,
     "skipLibCheck": true,
-    "baseUrl": ".",
     "paths": { "@/*": ["./src/*"] }
   },
   "include": ["src/lib/**/*.js"],
