@@ -1,25 +1,17 @@
-// Load a channel's current sub emotes via Twitch's SUPPORTED Helix API.
-//
-// Static sites can't hold a client secret, so this uses the OAuth Implicit
-// grant: the user signs in with their own Twitch account, the browser receives a
-// short-lived user access token in the URL fragment (never a secret), and we
-// call Helix with it. Public data (Get Users, Get Channel Emotes) needs no
-// scopes. The token lives only in sessionStorage and is dropped on 401.
-//
-// Requires a registered Twitch application client-id, supplied at build time as
-// VITE_TWITCH_CLIENT_ID. When it's absent the whole feature is hidden (see
-// `twitchConfigured`), so a fork without an app still builds and runs.
-//   Redirect URI to register: <origin>/stream-asset-preview/ (+ your dev origin)
-//   Docs: https://dev.twitch.tv/docs/api/reference#get-channel-emotes
+// Twitch's OAuth authorization code flow with PKCE works with a Public client
+// on a static site. Get Users and Get Channel Emotes need no scopes.
 
-const CLIENT_ID = import.meta.env.VITE_TWITCH_CLIENT_ID || "";
+const CLIENT_ID = import.meta.env.VITE_TWITCH_CLIENT_ID?.trim() || "";
 export const twitchConfigured = Boolean(CLIENT_ID);
+export const TWITCH_VALIDATION_INTERVAL_MS = 60 * 60 * 1000;
 
 const HELIX = "https://api.twitch.tv/helix";
-const AUTHORIZE = "https://id.twitch.tv/oauth2/authorize";
+const OAUTH = "https://id.twitch.tv/oauth2";
 const TOKEN_KEY = "twitch_token";
-const STATE_KEY = "twitch_oauth_state";
+const PENDING_AUTH_KEY = "twitch_oauth_pending";
 const REQUEST_TIMEOUT_MS = 12_000;
+/** @type {Promise<boolean> | undefined} */
+let callback;
 
 // Error the UI can react to by offering a "Connect Twitch" button.
 export class TwitchAuthError extends Error {
@@ -30,44 +22,91 @@ export class TwitchAuthError extends Error {
   }
 }
 
-const redirectUri = () =>
-  typeof window === "undefined" ? "" : `${window.location.origin}${import.meta.env.BASE_URL}`;
+const redirectUri = () => `${window.location.origin}${import.meta.env.BASE_URL}`;
 
-function randomState() {
-  const a = new Uint8Array(16);
-  crypto.getRandomValues(a);
-  return [...a].map((b) => b.toString(16).padStart(2, "0")).join("");
+/** @param {Uint8Array} bytes */
+function base64Url(bytes) {
+  return btoa(String.fromCharCode(...bytes))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
 }
 
-// Kick off the implicit-grant redirect. Returns to redirectUri() with the token
-// in the URL fragment. No scopes — Get Users / Get Channel Emotes are public.
-export function beginTwitchAuth() {
-  if (!twitchConfigured) throw new Error("Twitch integration isn't configured.");
-  const state = randomState();
-  sessionStorage.setItem(STATE_KEY, state);
+export async function beginTwitchAuth() {
+  if (!twitchConfigured) throw new TwitchAuthError("Twitch integration isn't configured.");
+  const state = base64Url(crypto.getRandomValues(new Uint8Array(16)));
+  const verifier = base64Url(crypto.getRandomValues(new Uint8Array(32)));
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  sessionStorage.setItem(PENDING_AUTH_KEY, JSON.stringify({ state, verifier }));
+  disconnectTwitch();
   const params = new URLSearchParams({
     client_id: CLIENT_ID,
     redirect_uri: redirectUri(),
-    response_type: "token",
+    response_type: "code",
     scope: "",
     state,
+    code_challenge: base64Url(new Uint8Array(digest)),
+    code_challenge_method: "S256",
   });
-  window.location.assign(`${AUTHORIZE}?${params}`);
+  window.location.assign(`${OAUTH}/authorize?${params}`);
 }
 
-// Call once on load: if we came back from Twitch with a token in the fragment,
-// verify the CSRF state, store the token, and strip the fragment. Returns true
-// if a token was captured.
-export function captureTwitchRedirect() {
-  if (typeof window === "undefined" || !window.location.hash) return false;
-  const frag = new URLSearchParams(window.location.hash.slice(1));
-  const token = frag.get("access_token");
-  if (!token) return false;
-  const expected = sessionStorage.getItem(STATE_KEY);
-  sessionStorage.removeItem(STATE_KEY);
-  // Clear the fragment regardless so the token never lingers in the URL bar.
-  history.replaceState(null, "", redirectUri());
-  if (!expected || frag.get("state") !== expected) return false; // CSRF mismatch
+export function hasTwitchRedirect() {
+  if (!twitchConfigured || typeof window === "undefined") return false;
+  if (window.location.pathname !== new URL(redirectUri()).pathname) return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.has("code") || params.has("error");
+}
+
+export async function captureTwitchRedirect() {
+  if (callback) return callback;
+  if (!hasTwitchRedirect()) return false;
+  // React Strict Mode can start the callback twice before the token exchange ends.
+  callback = exchangeTwitchCode().finally(() => {
+    callback = undefined;
+  });
+  return callback;
+}
+
+async function exchangeTwitchCode() {
+  const url = new URL(window.location.href);
+  const params = new URLSearchParams(url.search);
+  for (const key of ["code", "state", "scope", "error", "error_description"]) {
+    url.searchParams.delete(key);
+  }
+  history.replaceState(history.state, "", url);
+
+  const stored = sessionStorage.getItem(PENDING_AUTH_KEY);
+  sessionStorage.removeItem(PENDING_AUTH_KEY);
+  let pending;
+  try {
+    pending = JSON.parse(stored || "null");
+  } catch {
+    pending = null;
+  }
+  if (!pending?.state || !pending.verifier || pending.state !== params.get("state")) {
+    throw new TwitchAuthError("Twitch sign-in couldn't be verified. Connect Twitch again.");
+  }
+  const code = params.get("code");
+  if (params.has("error") || !code) {
+    throw new TwitchAuthError("Twitch sign-in was canceled or unsuccessful. Try again.");
+  }
+
+  const res = await requestTwitch(`${OAUTH}/token`, {
+    method: "POST",
+    body: new URLSearchParams({
+      client_id: CLIENT_ID,
+      code,
+      code_verifier: pending.verifier,
+      grant_type: "authorization_code",
+      redirect_uri: redirectUri(),
+    }),
+  });
+  if (!res.ok) throw new TwitchAuthError("Twitch couldn't complete sign-in. Try connecting again.");
+  const token = (await res.json())?.access_token;
+  if (typeof token !== "string" || !token || !(await tokenIsValid(token))) {
+    throw new TwitchAuthError("Twitch returned an invalid session. Connect Twitch again.");
+  }
   sessionStorage.setItem(TOKEN_KEY, token);
   return true;
 }
@@ -82,12 +121,56 @@ export function disconnectTwitch() {
   sessionStorage.removeItem(TOKEN_KEY);
 }
 
+async function tokenIsValid(token) {
+  const res = await requestTwitch(`${OAUTH}/validate`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (res.status === 401) return false;
+  if (!res.ok) throw new Error("Couldn't validate your Twitch session. Try again shortly.");
+  const { client_id, expires_in } = (await res.json()) ?? {};
+  return client_id === CLIENT_ID && Number.isFinite(expires_in) && expires_in > 0;
+}
+
+export async function validateTwitchSession() {
+  if (!twitchConfigured) return false;
+  const token = twitchToken();
+  if (!token) return false;
+  try {
+    const valid = await tokenIsValid(token);
+    if (twitchToken() !== token) return false;
+    if (!valid) disconnectTwitch();
+    return valid;
+  } catch (error) {
+    if (twitchToken() !== token) return false;
+    throw error;
+  }
+}
+
 export function emoteImageUrl(id, animated) {
   return `https://static-cdn.jtvnw.net/emoticons/v2/${id}/${animated ? "animated" : "static"}/dark/3.0`;
 }
 
-// fetch with a combined timeout + caller abort. Maps transport failure to a
-// friendly error.
+/**
+ * @param {string} url
+ * @param {RequestInit} [options]
+ */
+async function requestTwitch(url, { signal, ...options } = {}) {
+  const ctrl = new AbortController();
+  const onAbort = () => ctrl.abort();
+  signal?.throwIfAborted();
+  signal?.addEventListener("abort", onAbort);
+  const timer = setTimeout(onAbort, REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...options, signal: ctrl.signal });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    throw new Error("Couldn't reach Twitch — check your connection or try again.", { cause: e });
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
 /**
  * @param {string} path
  * @param {{ signal?: AbortSignal }} [options]
@@ -95,25 +178,12 @@ export function emoteImageUrl(id, animated) {
 async function helix(path, { signal } = {}) {
   const token = twitchToken();
   if (!token) throw new TwitchAuthError();
-  const ctrl = new AbortController();
-  const onAbort = () => ctrl.abort();
-  if (signal) signal.addEventListener("abort", onAbort);
-  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
-  let res;
-  try {
-    res = await fetch(`${HELIX}${path}`, {
-      headers: { "Client-Id": CLIENT_ID, Authorization: `Bearer ${token}` },
-      signal: ctrl.signal,
-    });
-  } catch (e) {
-    if (e?.name === "AbortError" && signal?.aborted) throw e;
-    throw new Error("Couldn't reach Twitch — check your connection or try again.", { cause: e });
-  } finally {
-    clearTimeout(timer);
-    if (signal) signal.removeEventListener("abort", onAbort);
-  }
+  const res = await requestTwitch(`${HELIX}${path}`, {
+    headers: { "Client-Id": CLIENT_ID, Authorization: `Bearer ${token}` },
+    signal,
+  });
   if (res.status === 401) {
-    disconnectTwitch();
+    if (twitchToken() === token) disconnectTwitch();
     throw new TwitchAuthError("Your Twitch session expired — reconnect to load emotes.");
   }
   if (res.status === 429) {

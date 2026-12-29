@@ -114,14 +114,21 @@ test("Load from channel stays hidden without a configured client-id", async ({ p
   await expect(page.getByText(/Load current emotes from a channel/i)).toHaveCount(0);
 });
 
-test("switching views mid-session leaves no console errors", async ({ page }) => {
+test("switching views preserves the showcase draft and its animated preview", async ({ page }) => {
   const errors = [];
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
   page.on("pageerror", (e) => errors.push(String(e)));
+  const title = page.getByRole("textbox", { name: /Showcase title/i });
+  const emote = page.getByRole("button", { name: /Remove loop/i });
+  await title.fill("My emote draft");
   await uploadFiles(page, [{ kind: "gif" }], { index: FOLLOWER });
-  await expect(page.getByRole("button", { name: /Remove loop/i })).toBeVisible();
-  // Unmounts Showcase — exercises the blob-URL revoke + abort cleanup path.
+  await expect(emote).toBeVisible();
   await page.getByRole("radio", { name: /Crop one/i }).click();
+  await expect(title).toBeHidden();
   await page.getByRole("radio", { name: /Build a showcase/i }).click();
+  await expect(title).toHaveValue("My emote draft");
+  await expect(emote).toBeVisible();
+  const image = page.getByRole("region", { name: "Follower" }).getByRole("img");
+  await expect.poll(() => image.evaluate((img) => img.naturalWidth)).toBeGreaterThan(0);
   expect(errors).toEqual([]);
 });

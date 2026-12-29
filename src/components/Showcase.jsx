@@ -39,13 +39,7 @@ import {
   twitchSlotCap,
   uploadPx,
 } from "@/lib/specs";
-import {
-  beginTwitchAuth,
-  disconnectTwitch,
-  fetchTwitchEmotes,
-  isTwitchConnected,
-  twitchConfigured,
-} from "@/lib/twitch";
+import { beginTwitchAuth, fetchTwitchEmotes, twitchConfigured } from "@/lib/twitch";
 import { cn } from "@/lib/utils";
 
 // Lighter, AA/AAA-safe variant of each platform accent for when it must be TEXT
@@ -58,7 +52,7 @@ const ACCENT_TEXT = {
 // Build a showcase: declare your channel/server status so the slot counts are
 // real, drop a whole emote set, sort it into each tier, then bake one
 // advertising PNG. Everything is in-memory (nothing uploaded).
-export function Showcase() {
+export function Showcase({ twitchSession, onTwitchDisconnected }) {
   const [platform, setPlatform] = useState("twitch");
   const [status, setStatus] = useState("affiliate"); // Twitch: affiliate | partner
   const [level, setLevel] = useState(0); // Discord Boost Level 0..3
@@ -66,6 +60,7 @@ export function Showcase() {
   const [subPoints, setSubPoints] = useState(0); // Twitch, informational readout
   const [title, setTitle] = useState("MrDemonWolf");
   const [channel, setChannel] = useState("mrdemonwolf"); // for "Load from channel"
+  const [connecting, setConnecting] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState(null);
   const [loadMsg, setLoadMsg] = useState(null);
@@ -77,7 +72,6 @@ export function Showcase() {
   // { "<platform>:<sectionKey>": Item[] } — Item = { id, name, url, img, bytes }
   const [store, setStore] = useState({});
   const nextId = useRef(0);
-  const [connected, setConnected] = useState(false);
   const [exportState, setExportState] = useState(null); // null | "working" | "done" | error msg
   // Race guards + cleanup handles.
   const mounted = useRef(true);
@@ -92,9 +86,6 @@ export function Showcase() {
 
   useEffect(() => {
     mounted.current = true;
-    // The token is captured in App (the app can open on the crop view); here we
-    // only reflect whether a session exists.
-    setConnected(isTwitchConnected());
     // Same Set for the component's life — bind it now so cleanup can't read a
     // swapped-out ref.
     const pending = addAborts.current;
@@ -102,7 +93,7 @@ export function Showcase() {
       mounted.current = false;
       loadAbort.current?.abort();
       for (const c of pending) c.abort();
-      // Revoke every live blob: URL so switching views doesn't leak memory.
+      // Live GIF object URLs belong to the draft until removal or unmount.
       for (const arr of Object.values(storeRef.current)) {
         for (const it of arr) if (it.url?.startsWith("blob:")) URL.revokeObjectURL(it.url);
       }
@@ -114,6 +105,9 @@ export function Showcase() {
   const keyOf = (s) => `${platform}:${s}`;
   const list = (s) => store[keyOf(s)] ?? [];
   const total = cfg.sections.reduce((n, s) => n + list(s.key).length, 0);
+  const connected = twitchSession.status === "connected";
+  const checking = twitchSession.status === "checking";
+  const twitchError = loadError || twitchSession.error;
 
   // Resolve a section's active slot cap: an explicit override wins, else the
   // seed from the current status (Twitch) or Boost Level (Discord).
@@ -291,27 +285,30 @@ export function Showcase() {
       );
     } catch (e) {
       if (e?.name === "AbortError" || stale()) return;
-      if (e?.needsAuth) {
-        setConnected(false);
-        setLoadError(e.message);
-      } else {
-        setLoadError(e.message);
-      }
+      if (e?.needsAuth) onTwitchDisconnected();
+      setLoadError(e.message);
     } finally {
       if (!stale()) setLoading(false);
     }
   }
 
-  function connectTwitch() {
+  async function connectTwitch() {
+    setLoadError(null);
+    setConnecting(true);
     try {
-      beginTwitchAuth();
+      await beginTwitchAuth();
     } catch (e) {
       setLoadError(e.message);
+    } finally {
+      setConnecting(false);
     }
   }
   function disconnect() {
-    disconnectTwitch();
-    setConnected(false);
+    loadSeq.current++;
+    loadAbort.current?.abort();
+    onTwitchDisconnected();
+    setLoading(false);
+    setLoadError(null);
     setLoadMsg("Twitch disconnected.");
   }
 
@@ -471,24 +468,26 @@ export function Showcase() {
               </Button>
             </div>
           ) : (
-            <Button onClick={connectTwitch} className="mt-1">
-              <DownloadCloud /> Connect Twitch to load emotes
+            <Button onClick={connectTwitch} className="mt-1" disabled={checking || connecting}>
+              <DownloadCloud />{" "}
+              {checking ? "Checking Twitch connection…" : "Connect Twitch to load emotes"}
             </Button>
           )}
           <p className="mt-2 font-mono text-[11px] text-muted-foreground">
             Sign in with your Twitch account, then pull any channel's Tier 1 / 2 / 3 sub emotes
             (static + animated) via Twitch's official API. Your token stays in this tab only.
+            {!connected && " Connect before adding images, since sign-in reloads the page."}
           </p>
           {/* Live regions render even when empty so SRs announce load results. */}
           <p role="status" aria-live="polite" className="mt-2 min-h-0 text-xs text-success-text">
-            {loading ? "Loading emotes…" : loadError ? "" : loadMsg}
+            {loading ? "Loading emotes…" : twitchError ? "" : loadMsg}
           </p>
           <p
             role="alert"
             aria-live="assertive"
             className="text-xs text-destructive-text empty:hidden"
           >
-            {loadError}
+            {twitchError}
           </p>
         </div>
       )}

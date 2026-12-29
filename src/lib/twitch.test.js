@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createHash, webcrypto } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // twitch.js reads import.meta.env.VITE_TWITCH_CLIENT_ID at module load, so stub
@@ -7,19 +8,28 @@ vi.stubEnv("VITE_TWITCH_CLIENT_ID", "test_client_id");
 
 const {
   TwitchAuthError,
+  beginTwitchAuth,
   captureTwitchRedirect,
   disconnectTwitch,
   emoteImageUrl,
   fetchTwitchEmotes,
+  hasTwitchRedirect,
   isTwitchConnected,
   twitchConfigured,
   twitchToken,
+  validateTwitchSession,
 } = await import("./twitch.js");
 
-const BASE = `${window.location.origin}/`;
+const BASE = `${window.location.origin}${import.meta.env.BASE_URL}`;
+const OAUTH = "https://id.twitch.tv/oauth2";
+const PENDING = "twitch_oauth_pending";
 
-function setHash(params) {
-  window.location.hash = new URLSearchParams(params).toString();
+function setSearch(params) {
+  history.replaceState(null, "", `${BASE}?${new URLSearchParams(params)}`);
+}
+
+function stageAuth() {
+  sessionStorage.setItem(PENDING, JSON.stringify({ state: "started", verifier: "private-proof" }));
 }
 
 // Minimal fetch Response stand-in.
@@ -34,7 +44,7 @@ function res(status, body, headers = {}) {
 
 beforeEach(() => {
   sessionStorage.clear();
-  window.location.hash = "";
+  history.replaceState(null, "", BASE);
 });
 
 afterEach(() => {
@@ -58,50 +68,146 @@ describe("emoteImageUrl", () => {
   });
 });
 
-describe("captureTwitchRedirect — OAuth fragment handling", () => {
-  it("does nothing when there is no fragment", () => {
-    expect(captureTwitchRedirect()).toBe(false);
+describe("Twitch OAuth with PKCE", () => {
+  it("starts an S256 authorization request and keeps the verifier in the current tab", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("window", { location: { origin: new URL(BASE).origin, assign } });
+    vi.stubGlobal("crypto", webcrypto);
+    sessionStorage.setItem("twitch_token", "old-session");
+    await beginTwitchAuth();
+
+    const url = new URL(assign.mock.calls[0][0]);
+    const { state, verifier } = JSON.parse(sessionStorage.getItem(PENDING));
+    expect(`${url.origin}${url.pathname}`).toBe(`${OAUTH}/authorize`);
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      client_id: "test_client_id",
+      redirect_uri: BASE,
+      response_type: "code",
+      scope: "",
+      state,
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+      code_challenge_method: "S256",
+    });
+    expect(state).toMatch(/^[\w-]{22}$/);
+    expect(verifier).toMatch(/^[\w-]{43}$/);
     expect(twitchToken()).toBeNull();
   });
 
-  it("stores the token when the CSRF state matches", () => {
-    sessionStorage.setItem("twitch_oauth_state", "abc123");
-    setHash({ access_token: "tok_ok", state: "abc123" });
-    expect(captureTwitchRedirect()).toBe(true);
+  it("leaves ordinary query parameters alone", async () => {
+    setSearch({ campaign: "example" });
+    expect(hasTwitchRedirect()).toBe(false);
+    await expect(captureTwitchRedirect()).resolves.toBe(false);
+    expect(window.location.search).toBe("?campaign=example");
+  });
+
+  it("exchanges and validates a matching callback once before saving its token", async () => {
+    stageAuth();
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValueOnce(res(200, { access_token: "tok_ok", refresh_token: "ignored" }))
+      .mockResolvedValueOnce(res(200, { client_id: "test_client_id", expires_in: 3600 }));
+    vi.stubGlobal("fetch", fetchSpy);
+    setSearch({ code: "authorized", state: "started", campaign: "example" });
+    expect(hasTwitchRedirect()).toBe(true);
+
+    const first = captureTwitchRedirect();
+    const second = captureTwitchRedirect();
+    expect(window.location.search).toBe("?campaign=example");
+    expect(sessionStorage.getItem(PENDING)).toBeNull();
+    expect(twitchToken()).toBeNull();
+    await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy.mock.calls[0][0]).toBe(`${OAUTH}/token`);
+    expect(fetchSpy.mock.calls[0][1].method).toBe("POST");
+    expect(Object.fromEntries(fetchSpy.mock.calls[0][1].body)).toEqual({
+      client_id: "test_client_id",
+      redirect_uri: BASE,
+      code: "authorized",
+      code_verifier: "private-proof",
+      grant_type: "authorization_code",
+    });
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      `${OAUTH}/validate`,
+      expect.objectContaining({ headers: { Authorization: "Bearer tok_ok" } }),
+    );
     expect(twitchToken()).toBe("tok_ok");
-    expect(isTwitchConnected()).toBe(true);
+    expect(sessionStorage.length).toBe(1);
   });
 
-  it("REJECTS a token whose state does not match (CSRF defence)", () => {
-    sessionStorage.setItem("twitch_oauth_state", "expected");
-    setHash({ access_token: "tok_evil", state: "attacker" });
-    expect(captureTwitchRedirect()).toBe(false);
-    expect(twitchToken()).toBeNull();
-  });
+  it.each([{ code: "unsolicited", state: "wrong" }, { code: "no-state" }])(
+    "rejects a callback without a matching state ($code)",
+    async (params) => {
+      stageAuth();
+      const fetchSpy = vi.fn();
+      vi.stubGlobal("fetch", fetchSpy);
+      setSearch(params);
+      await expect(captureTwitchRedirect()).rejects.toBeInstanceOf(TwitchAuthError);
+      expect(window.location.href).toBe(BASE);
+      expect(sessionStorage.getItem(PENDING)).toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(twitchToken()).toBeNull();
+    },
+  );
 
-  it("REJECTS a token when no state was ever issued", () => {
-    setHash({ access_token: "tok_unsolicited", state: "whatever" });
-    expect(captureTwitchRedirect()).toBe(false);
-    expect(twitchToken()).toBeNull();
-  });
-
-  it("clears the fragment so the token never lingers in the URL", () => {
-    sessionStorage.setItem("twitch_oauth_state", "s");
-    setHash({ access_token: "tok", state: "s" });
-    captureTwitchRedirect();
-    expect(window.location.hash).toBe("");
+  it("reports authorization denial and removes OAuth parameters", async () => {
+    stageAuth();
+    setSearch({
+      error: "access_denied",
+      state: "started",
+      error_description: "user denied access",
+    });
+    await expect(captureTwitchRedirect()).rejects.toThrow(/canceled/i);
     expect(window.location.href).toBe(BASE);
+    expect(sessionStorage.getItem(PENDING)).toBeNull();
   });
 
-  it("consumes the state so a replayed fragment cannot re-authenticate", () => {
-    sessionStorage.setItem("twitch_oauth_state", "one-shot");
-    setHash({ access_token: "tok", state: "one-shot" });
-    expect(captureTwitchRedirect()).toBe(true);
-    disconnectTwitch();
-    // Replay the exact same fragment — the state is gone, so it must fail.
-    setHash({ access_token: "tok", state: "one-shot" });
-    expect(captureTwitchRedirect()).toBe(false);
+  it("discards an invalid token and refuses to exchange a replayed callback", async () => {
+    stageAuth();
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValueOnce(res(200, { access_token: "wrong_app" }))
+      .mockResolvedValueOnce(res(200, { client_id: "other_app", expires_in: 3600 }));
+    vi.stubGlobal("fetch", fetchSpy);
+    const params = { code: "authorized", state: "started" };
+    setSearch(params);
+    await expect(captureTwitchRedirect()).rejects.toThrow(/invalid session/i);
     expect(twitchToken()).toBeNull();
+
+    setSearch(params);
+    await expect(captureTwitchRedirect()).rejects.toThrow(/couldn't be verified/i);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("validateTwitchSession", () => {
+  it.each([res(401, {}), res(200, { client_id: "test_client_id", expires_in: 0 })])(
+    "clears a revoked or expired session",
+    async (response) => {
+      sessionStorage.setItem("twitch_token", "expired");
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+      await expect(validateTwitchSession()).resolves.toBe(false);
+      expect(twitchToken()).toBeNull();
+    },
+  );
+
+  it("reports a temporary validation failure without deleting the token", async () => {
+    sessionStorage.setItem("twitch_token", "existing");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(res(503, {})));
+    await expect(validateTwitchSession()).rejects.toThrow(/couldn't validate/i);
+    expect(twitchToken()).toBe("existing");
+  });
+
+  it.each([
+    res(401, {}),
+    res(503, {}),
+    res(200, { client_id: "test_client_id", expires_in: 3600 }),
+  ])("ignores a late result for a replaced token", async (response) => {
+    sessionStorage.setItem("twitch_token", "before");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+    const validation = validateTwitchSession();
+    sessionStorage.setItem("twitch_token", "after");
+    await expect(validation).resolves.toBe(false);
+    expect(twitchToken()).toBe("after");
   });
 });
 

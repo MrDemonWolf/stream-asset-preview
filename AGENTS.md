@@ -14,8 +14,8 @@ canvas locally.
 
 ## Stack
 
-- React 19 + JSX (no TypeScript — `jsconfig.json`, `@/*` → `src/*`)
-- Vite 6 (`vite.config.js`; base path `/stream-asset-preview/` for GitHub Pages)
+- React 19 + JSX, with TypeScript checking `src/lib` JavaScript. `@/*` maps to `src/*`.
+- Vite 8 (`vite.config.js`; base path `/stream-asset-preview/` for GitHub Pages)
 - Tailwind CSS v4, CSS-first — theme tokens live in `src/index.css :root`, there
   is no `tailwind.config`
 - shadcn/ui (new-york) primitives in `src/components/ui/` + Radix
@@ -29,18 +29,20 @@ canvas locally.
 - `npm run preview` — serve the build
 - `npm run lint` — ESLint (flat config in `eslint.config.js`)
 - `npm run format` / `format:check` — Prettier
+- `npm run typecheck` — TypeScript `checkJs` for the shared library
 - `npm test` — Vitest (unit tests for pure `src/lib/` helpers)
+- `npm run e2e` — Playwright browser tests, including the mocked Twitch OAuth flow
 - `node scripts/gen-og.mjs` — regenerate `public/og.png` (only if the brand mark
   changes)
 
-CI (`.github/workflows/deploy.yml`) runs lint + test + build before deploying to
-GitHub Pages on push to `main`.
+PR checks are in `.github/workflows/ci.yml`. The Pages workflow in
+`.github/workflows/deploy.yml` runs local checks and builds before deploying on a
+push to `main` or a manual run.
 
 ## Architecture
 
-- `src/App.jsx` — the two-view shell. `SPECS` (per asset type: sizes, upload
-  size, byte cap, guide link) and `PLATFORMS` drive the whole UI. View 1 is the
-  crop-and-export flow.
+- `src/App.jsx` — the two-view shell, crop-and-export flow, and Twitch session lifecycle.
+  Showcase stays mounted after its first visit so a tool switch preserves the draft.
 - `src/components/CropStage.jsx` — interactive square crop editor (pointer +
   keyboard + wheel). The crop is `{ x, y, size }` in source pixels, owned by the
   parent; the stage reports changes through `onChange`.
@@ -51,8 +53,8 @@ GitHub Pages on push to `main`.
   - `resize.js` — canvas crop/resize primitives (`cropToDataUrl`, `squareDataUrl`,
     `clampCrop`, `recenter`, `bytesOfDataUrl`, `downloadDataUrl`).
   - `exportGrid.js` — bakes the showcase into one branded PNG.
-  - `platforms.js` — data-only slot specs for the Showcase.
-  - `twitch.js` — zero-auth public GraphQL emote lookup by channel name.
+  - `specs.js` — platform sizes, upload limits, guidance, and Showcase slot specs.
+  - `twitch.js` — optional Twitch OAuth with PKCE, token validation, and Helix emote lookup.
   - `image.js` — image-intake predicates/constants (`isRasterImage`, `isGif`,
     `stripExt`, `ACCEPT*`).
   - `color.js` — `hexToRgb`.
