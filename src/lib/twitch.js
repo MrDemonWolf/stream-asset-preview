@@ -22,7 +22,7 @@ export class TwitchAuthError extends Error {
   }
 }
 
-const redirectUri = () => `${window.location.origin}${import.meta.env.BASE_URL}`;
+const redirectUri = () => new URL(import.meta.env.BASE_URL, window.location.href).href;
 
 /** @param {Uint8Array} bytes */
 function base64Url(bytes) {

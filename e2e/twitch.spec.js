@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { expect, test } from "@playwright/test";
 
-test.use({ baseURL: "http://localhost:4175/stream-asset-preview/" });
+test.use({ baseURL: "http://localhost:4175/" });
 
 const CLIENT_ID = "browser-test-client";
 const TWITCH_ID = "https://id.twitch.tv/oauth2";

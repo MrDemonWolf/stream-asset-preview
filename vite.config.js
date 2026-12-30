@@ -45,9 +45,9 @@ function cspMeta() {
   };
 }
 
-// base must match the GitHub Pages project subpath: <user>.github.io/stream-asset-preview/
-export default defineConfig({
-  base: "/stream-asset-preview/",
+// Relative assets let the same Pages build serve the project path and custom-domain root.
+export default defineConfig(({ command }) => ({
+  base: command === "build" ? "./" : "/stream-asset-preview/",
   define: { __COMMIT_HASH__: JSON.stringify(commitHash()) },
   plugins: [react(), tailwindcss(), cspMeta()],
   resolve: {
@@ -61,4 +61,4 @@ export default defineConfig({
   test: {
     include: ["src/**/*.test.{js,jsx}"],
   },
-});
+}));

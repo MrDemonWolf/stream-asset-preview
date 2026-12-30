@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://mrdemonwolf.github.io/stream-asset-preview/sitemap.xml
+Sitemap: https://stream-preview.mrdemonwolf.dev/sitemap.xml

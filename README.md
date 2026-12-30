@@ -40,7 +40,7 @@ Design it once. Ship every size.
 
 ## Getting Started
 
-1. Open the live tool: <https://mrdemonwolf.github.io/stream-asset-preview/>
+1. Open the live tool at <https://stream-preview.mrdemonwolf.dev/>.
 2. Pick a view: **Crop one** asset or **Build a showcase**.
 3. Choose a **Platform** (Twitch or Discord) and an **asset type**.
 4. Drop in an image (any size), crop it square, and review the generated sizes
@@ -135,7 +135,8 @@ token stays in browser session storage and is checked at startup and hourly.
 
 1. Register an app in the [Twitch Developer Console](https://dev.twitch.tv/console/apps)
    with Client Type **Public**. This flow requires only the public Client ID.
-2. Add both exact OAuth redirect URLs, including the trailing slash.
+2. Add the exact OAuth redirect URLs, including each trailing slash.
+   - `https://stream-preview.mrdemonwolf.dev/`
    - `https://mrdemonwolf.github.io/stream-asset-preview/`
    - `http://localhost:5173/stream-asset-preview/`
 3. For local development, set `VITE_TWITCH_CLIENT_ID` in `.env.local` and restart
