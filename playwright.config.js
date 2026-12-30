@@ -1,7 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// Smoke tests run against the Vite dev server at the Pages base path.
-const BASE = "http://localhost:5173/stream-asset-preview/";
+// Preview each production configuration on its own port and output directory.
+const BASE = "http://localhost:4174/stream-asset-preview/";
+const TWITCH_BASE = "http://localhost:4175/stream-asset-preview/";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -15,10 +16,20 @@ export default defineConfig({
     trace: "on-first-retry",
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
-  webServer: {
-    command: "npm run dev",
-    url: BASE,
-    reuseExistingServer: !process.env.CI,
-    timeout: 60_000,
-  },
+  webServer: [
+    {
+      command:
+        "npm run build -- --outDir node_modules/.cache/e2e && npm run preview -- --outDir node_modules/.cache/e2e --port 4174 --strictPort --bypass-lock",
+      url: BASE,
+      env: { VITE_TWITCH_CLIENT_ID: "" },
+      timeout: 60_000,
+    },
+    {
+      command:
+        "npm run build -- --outDir node_modules/.cache/e2e-twitch && npm run preview -- --outDir node_modules/.cache/e2e-twitch --port 4175 --strictPort --bypass-lock",
+      url: TWITCH_BASE,
+      env: { VITE_TWITCH_CLIENT_ID: "browser-test-client" },
+      timeout: 60_000,
+    },
+  ],
 });

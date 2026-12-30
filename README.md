@@ -17,9 +17,9 @@ Design it once. Ship every size.
 - **Interactive square crop** - drag to move, scroll or slide to zoom, or use
   the keyboard (arrows pan, `+` / `-` zoom). Fit, Fill, and Center presets and
   rule-of-thirds guides show exactly what will be kept.
-- **Showcase builder** - a second view that sorts a whole emote set into each
-  Twitch tier or Discord boost-level slot, tracks slot caps, and bakes one
-  branded advertising PNG for a Discord post, panel, or tweet.
+- **Showcase builder** - sort a whole emote set into Twitch tier or Discord
+  boost-level slots, track slot caps, and export a branded PNG. Switching tools
+  preserves the draft until you reload or close the page.
 - **Load from a Twitch channel** - sign in with your Twitch account (OAuth) and
   pull a channel's current sub emotes into their tiers via Twitch's official
   Helix API, so you don't re-upload what you already have. Optional: only shown
@@ -75,7 +75,7 @@ Specs this tool targets:
 | Layer      | Technology                                                 |
 | ---------- | ---------------------------------------------------------- |
 | Framework  | React 19                                                   |
-| Build      | Vite 6                                                     |
+| Build      | Vite 8                                                     |
 | Styling    | Tailwind CSS v4                                            |
 | Components | shadcn/ui (new-york), Radix UI                             |
 | Imaging    | HTML Canvas API                                            |
@@ -88,8 +88,8 @@ Specs this tool targets:
 
 ### Prerequisites
 
-- Node.js 24+
-- npm
+- Node.js 24.15 or later in the 24.x line, or Node.js 26+
+- npm 11.21.3, as pinned in `package.json`
 
 ### Setup
 
@@ -103,7 +103,7 @@ Specs this tool targets:
 2. Install dependencies:
 
    ```bash
-   npm install
+   npm ci
    ```
 
 3. Start the dev server:
@@ -122,19 +122,29 @@ Specs this tool targets:
 - `npm run typecheck` - type-check the `src/lib/` helpers with `tsc` (checkJs).
 - `npm test` - run the Vitest unit tests for the `lib/` helpers (specs, validation,
   crop math, canvas/abort handling, and the Twitch OAuth + API layer).
-- `npm run e2e` - run the Playwright browser tests: crop and badge flows, content
-  rejection, slot caps, animation policy, showcase export and keyboard nav.
+- `npm run e2e` - run the Playwright browser tests for cropping, Showcase,
+  keyboard navigation, and Twitch sign-in and import with mocked endpoints.
   First run: `npx playwright install chromium`.
 - `node scripts/gen-og.mjs` - regenerate the 1200x630 social card
   (`public/og.png`); only needed if the brand mark changes.
 
 ### Optional: Load from channel (Twitch OAuth)
 
-The "Load from channel" feature is hidden unless the site is built with a Twitch
-application client-id. To enable it, register a Twitch app (Confidential is not
-required - this uses the public OAuth Implicit flow with **no secret**), add
-`<origin>/stream-asset-preview/` (and your dev origin) as an OAuth Redirect URL,
-and build with `VITE_TWITCH_CLIENT_ID=<your-client-id>`.
+The importer uses Twitch's OAuth authorization code flow with PKCE. The access
+token stays in browser session storage and is checked at startup and hourly.
+
+1. Register an app in the [Twitch Developer Console](https://dev.twitch.tv/console/apps)
+   with Client Type **Public**. This flow requires only the public Client ID.
+2. Add both exact OAuth redirect URLs, including the trailing slash.
+   - `https://mrdemonwolf.github.io/stream-asset-preview/`
+   - `http://localhost:5173/stream-asset-preview/`
+3. For local development, set `VITE_TWITCH_CLIENT_ID` in `.env.local` and restart
+   Vite. For the hosted site, set the GitHub Actions repository variable
+   `VITE_TWITCH_CLIENT_ID` and manually run **Deploy to GitHub Pages**.
+4. In the deployed Showcase, connect to Twitch, load a channel with emotes, and
+   export a PNG. Use Disconnect Twitch to clear the local session.
+
+The importer stays hidden when a build has no Client ID.
 
 ### Code Quality
 
@@ -143,9 +153,9 @@ and build with `VITE_TWITCH_CLIENT_ID=<your-client-id>`.
   with size/dimension/pixel/count ceilings, so a bad upload can't taint the
   canvas or exhaust memory.
 - A restrictive Content-Security-Policy and Referrer-Policy ship with the build.
-- Pure functions in `src/lib/` are unit-tested and type-checked; ESLint, Prettier
-  (`format:check`), `tsc`, Vitest, Playwright and the build all run on every PR
-  (`.github/workflows/ci.yml`) and before each deploy.
+- PR checks run ESLint, Prettier, TypeScript, Vitest, Playwright, and a build.
+  The Pages workflow runs lint, formatting, type checks, and unit tests before
+  building and deploying.
 - Pure static output deployable to any static host.
 
 ## Project Structure

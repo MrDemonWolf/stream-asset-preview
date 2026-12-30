@@ -26,12 +26,21 @@ import { hexToRgb } from "@/lib/color";
 import { isRasterImage, stripExt } from "@/lib/image";
 import { containCrop, cropToDataUrl, downloadDataUrl, loadImage, safeFilename } from "@/lib/resize";
 import { CROP_PLATFORMS, DASH, GUIDES, SPECS } from "@/lib/specs";
-import { captureTwitchRedirect } from "@/lib/twitch";
+import {
+  TWITCH_VALIDATION_INTERVAL_MS,
+  captureTwitchRedirect,
+  disconnectTwitch,
+  hasTwitchRedirect,
+  twitchConfigured,
+  validateTwitchSession,
+} from "@/lib/twitch";
 import { cn } from "@/lib/utils";
 import { rejectionText, sniff, validateIntake } from "@/lib/validate";
 
 export default function App() {
-  const [view, setView] = useState("resize");
+  const [view, setView] = useState(() => (hasTwitchRedirect() ? "showcase" : "resize"));
+  const [showcaseOpened, setShowcaseOpened] = useState(view === "showcase");
+  const [twitchSession, setTwitchSession] = useState({ status: "checking", error: null });
   const [mode, setMode] = useState("emote");
   const [img, setImg] = useState(null); // decoded HTMLImageElement
   const [srcUrl, setSrcUrl] = useState(null); // persistent object URL for display
@@ -59,13 +68,52 @@ export default function App() {
 
   useEffect(() => {
     mounted.current = true;
-    // Capture an OAuth redirect at the APP level, not inside Showcase: the app
-    // opens on the crop view, so a Showcase-only handler would miss the token
-    // (and leave it sitting in the URL fragment).
-    captureTwitchRedirect();
     return () => {
       mounted.current = false;
       abortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!twitchConfigured) return;
+    let active = true;
+    let lastCheck = Date.now();
+
+    async function checkSession(check) {
+      lastCheck = Date.now();
+      try {
+        const connected = await check();
+        if (active)
+          setTwitchSession({ status: connected ? "connected" : "disconnected", error: null });
+      } catch (error) {
+        if (active) {
+          setTwitchSession(({ status }) => ({
+            status: status === "checking" ? "disconnected" : status,
+            error: error.message,
+          }));
+        }
+      }
+    }
+
+    checkSession(async () => {
+      if (await captureTwitchRedirect()) return true;
+      return active && validateTwitchSession();
+    });
+    const interval = setInterval(
+      () => checkSession(validateTwitchSession),
+      TWITCH_VALIDATION_INTERVAL_MS,
+    );
+    function checkOnReturn() {
+      if (!document.hidden && Date.now() - lastCheck >= TWITCH_VALIDATION_INTERVAL_MS) {
+        checkSession(validateTwitchSession);
+      }
+    }
+    document.addEventListener("visibilitychange", checkOnReturn);
+
+    return () => {
+      active = false;
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", checkOnReturn);
     };
   }, []);
 
@@ -163,6 +211,16 @@ export default function App() {
     requestAnimationFrame(() => dropRef.current?.focus());
   }
 
+  function selectView(nextView) {
+    if (nextView === "showcase") setShowcaseOpened(true);
+    setView(nextView);
+  }
+
+  function endTwitchSession() {
+    disconnectTwitch();
+    setTwitchSession({ status: "disconnected", error: null });
+  }
+
   const warnings = specWarnings({ crop, out, source, spec });
 
   const HEADINGS = {
@@ -197,7 +255,7 @@ export default function App() {
         <Segmented
           label="Tool"
           value={view}
-          onChange={setView}
+          onChange={selectView}
           size="lg"
           options={[
             ["resize", "Crop one"],
@@ -215,7 +273,11 @@ export default function App() {
       </header>
 
       <main id="main">
-        {view === "showcase" && <Showcase />}
+        {showcaseOpened && (
+          <div hidden={view !== "showcase"}>
+            <Showcase twitchSession={twitchSession} onTwitchDisconnected={endTwitchSession} />
+          </div>
+        )}
 
         {view === "resize" && (
           <>
