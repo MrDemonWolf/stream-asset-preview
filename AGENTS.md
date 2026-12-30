@@ -15,7 +15,7 @@ canvas locally.
 ## Stack
 
 - React 19 + JSX, with TypeScript checking `src/lib` JavaScript. `@/*` maps to `src/*`.
-- Vite 8 (`vite.config.js`; base path `/stream-asset-preview/` for GitHub Pages)
+- Vite 8 (`vite.config.js`; relative production assets and local base `/stream-asset-preview/`)
 - Tailwind CSS v4, CSS-first — theme tokens live in `src/index.css :root`, there
   is no `tailwind.config`
 - shadcn/ui (new-york) primitives in `src/components/ui/` + Radix

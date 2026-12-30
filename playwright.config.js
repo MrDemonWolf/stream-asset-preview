@@ -2,7 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 // Preview each production configuration on its own port and output directory.
 const BASE = "http://localhost:4174/stream-asset-preview/";
-const TWITCH_BASE = "http://localhost:4175/stream-asset-preview/";
+const TWITCH_BASE = "http://localhost:4175/";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -26,7 +26,7 @@ export default defineConfig({
     },
     {
       command:
-        "npm run build -- --outDir node_modules/.cache/e2e-twitch && npm run preview -- --outDir node_modules/.cache/e2e-twitch --port 4175 --strictPort --bypass-lock",
+        "npm run build -- --outDir node_modules/.cache/e2e-twitch && npm run preview -- --base / --outDir node_modules/.cache/e2e-twitch --port 4175 --strictPort --bypass-lock",
       url: TWITCH_BASE,
       env: { VITE_TWITCH_CLIENT_ID: "browser-test-client" },
       timeout: 60_000,

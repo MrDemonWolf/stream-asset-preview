@@ -71,7 +71,7 @@ describe("emoteImageUrl", () => {
 describe("Twitch OAuth with PKCE", () => {
   it("starts an S256 authorization request and keeps the verifier in the current tab", async () => {
     const assign = vi.fn();
-    vi.stubGlobal("window", { location: { origin: new URL(BASE).origin, assign } });
+    vi.stubGlobal("window", { location: { href: BASE, assign } });
     vi.stubGlobal("crypto", webcrypto);
     sessionStorage.setItem("twitch_token", "old-session");
     await beginTwitchAuth();
